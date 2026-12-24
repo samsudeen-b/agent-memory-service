@@ -53,6 +53,10 @@ def create_app(db_path: str, clock: Callable[[], int] = lambda: int(time.time())
             db.execute("INSERT INTO users VALUES (?, ?, ?)", (user_id, hashlib.sha256(key.encode()).hexdigest(), clock()))
         return {"user_id": user_id, "api_key": key}
 
+    @app.get("/v1/users/me")
+    def current_user(user_id: str = Depends(require_user)):
+        return {"user_id": user_id}
+
     @app.put("/v1/memories", status_code=status.HTTP_201_CREATED)
     def add_memory(payload: MemoryInput, user_id: str = Depends(require_user)):
         now = clock()

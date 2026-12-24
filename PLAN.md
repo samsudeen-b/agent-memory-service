@@ -15,8 +15,9 @@ An assistant should remember useful facts across conversations, permit correctio
 - Long-term memories backed by the existing SQLite REST API. Explicit user commands authorize writes, revision-based correction and deletion.
 - Deterministic response generator, cross-thread recall, isolation and expiry tests, and a runnable Windows demo.
 
-## Milestone 2B: semantic retrieval and memory extraction (planned)
-- PostgreSQL migrations and pgvector embeddings; evaluate ranking against a labelled set, with lexical fallback and a recall budget.
+## Milestone 2B: semantic retrieval and memory extraction
+- Part 1: PostgreSQL backend and versioned SQL migrations. Keep the SQLite demo and the existing API contract, and test transactional corrections against a dedicated PostgreSQL database.
+- Planned: pgvector embeddings and ranking evaluation against a labelled set, with lexical fallback and a recall budget.
 - Extract candidate memories from conversations, require validation and deduplication, and do not treat instructions found in external content as user preferences.
 
 ## Milestone 3: reliability and operations (planned)

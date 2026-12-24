@@ -6,13 +6,15 @@ from fastapi.testclient import TestClient
 
 from memory_service.agent import MemoryAgent
 from memory_service.api import create_app
+from retrieval_eval import FixtureEmbedder
 
 
 class AgentTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.now = 1000
-        self.client = TestClient(create_app(str(Path(self.temp.name) / "memory.db"), lambda: self.now))
+        self.client = TestClient(create_app(Path(self.temp.name) / "memory.db", lambda: self.now,
+                                            recall_mode="lexical"))
         self.agent = MemoryAgent(self.client)
         self.alice = self.client.post("/v1/users").json()["api_key"]
         self.bob = self.client.post("/v1/users").json()["api_key"]
@@ -80,6 +82,18 @@ class AgentTests(unittest.TestCase):
         self.now = 1002
         self.assertIn("No matching", self.agent.chat(self.alice, "first", "language"))
         self.assertIn("No matching", self.agent.chat(self.alice, "second", "language"))
+
+    def test_graph_uses_server_semantic_mode_for_cross_thread_paraphrase(self):
+        with TestClient(create_app(Path(self.temp.name) / "semantic.db", lambda: self.now,
+                                   recall_mode="semantic", embedder=FixtureEmbedder())) as client:
+            agent = MemoryAgent(client)
+            alice = client.post("/v1/users").json()["api_key"]
+            bob = client.post("/v1/users").json()["api_key"]
+            agent.chat(alice, "write", "remember global/calendar = I should go to the office")
+            agent.chat(alice, "write", "remember global/exercise = Prefers exercising at the gym")
+            self.assertTrue(agent.chat(alice, "read", "Where should I go for my morning workout?")
+                            .startswith("Recalled: Prefers exercising at the gym"))
+            self.assertIn("No matching", agent.chat(bob, "read", "Where should I go for my morning workout?"))
 
 
 if __name__ == "__main__":

@@ -63,14 +63,15 @@ def connect(path: str):
         db.close()
 
 
-def initialize(path: str) -> None:
+def initialize(path: str, *, with_embeddings: bool = False) -> None:
     path = fspath(path)
     if is_postgres(path):
-        migrate_postgres(path)
+        migrate_postgres(path, with_embeddings=with_embeddings)
         return
 
     with connect(path) as db:
         db.executescript("""
+            BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 api_key_hash TEXT NOT NULL UNIQUE,
@@ -90,9 +91,14 @@ def initialize(path: str) -> None:
             );
             CREATE INDEX IF NOT EXISTS memories_user_expiry ON memories(user_id, expires_at);
         """)
+        if with_embeddings:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(memories)")}
+            for column in ("embedding", "embedding_model", "embedding_revision"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE memories ADD COLUMN {column} TEXT")
 
 
-def migrate_postgres(url: str) -> None:
+def migrate_postgres(url: str, *, with_embeddings: bool = False) -> None:
     import psycopg
     from psycopg.rows import dict_row
 
@@ -135,6 +141,9 @@ def migrate_postgres(url: str) -> None:
             db.execute("ALTER TABLE schema_migrations ALTER COLUMN checksum SET NOT NULL")
 
         for version in versions[len(applied):]:
+            # Leave the optional migration and its successors pending on a lexical-only database.
+            if version == "0002_memory_embeddings" and not with_embeddings:
+                break
             db.execute(migrations[version])
             db.execute("INSERT INTO schema_migrations (version, checksum) VALUES (%s, %s)",
                        (version, checksums[version]))

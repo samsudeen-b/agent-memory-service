@@ -17,8 +17,10 @@ An assistant should remember useful facts across conversations, permit correctio
 
 ## Milestone 2B: semantic retrieval and memory extraction
 - Part 1: PostgreSQL backend and versioned SQL migrations. Keep the SQLite demo and the existing API contract, and test transactional corrections against a dedicated PostgreSQL database.
-- Planned: pgvector embeddings and ranking evaluation against a labelled set, with lexical fallback and a recall budget.
-- Extract candidate memories from conversations, require validation and deduplication, and do not treat instructions found in external content as user preferences.
+- Part 2: local MiniLM embeddings, exact cosine ranking with pgvector, and a labelled Recall@5 evaluation. Lexical recall remains the upgrade default on both backends. Semantic activation is opt-in with `MEMORY_RECALL_MODE=semantic`, the cached model, and pgvector on PostgreSQL.
+- Semantic recall reserves at least one slot for cosine ranking with the active embedding model and revision. Token matches with missing or incompatible embeddings appear first and can use up to `limit - 1` slots, or the full limit when no eligible compatible vectors exist. Activation performs no bulk backfill. Legacy facts need token overlap until a semantic correction generates a compatible embedding. Both stages enforce the existing user, scope and expiry filters.
+- The upgrade regression saves a pre-embedding fact, restarts the app, and recalls it through the agent on SQLite and PostgreSQL. PostgreSQL lexical tests can run without pgvector. Its semantic tests require the extension in the dedicated test database.
+- Planned: extract candidate memories from conversations with validation and deduplication. External content cannot authorize memory writes.
 
 ## Milestone 3: reliability and operations (planned)
 - Audit history of corrections, deletion and retention policy, rotation/revocation of API keys, bounded requests and rate limits.

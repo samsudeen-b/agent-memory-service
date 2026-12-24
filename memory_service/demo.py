@@ -11,7 +11,7 @@ from .api import create_app
 
 def main():
     with tempfile.TemporaryDirectory() as directory:
-        with TestClient(create_app(str(Path(directory) / "demo.db"))) as client:
+        with TestClient(create_app(Path(directory) / "demo.db", recall_mode="lexical")) as client:
             agent = MemoryAgent(client)
             alice = client.post("/v1/users").json()["api_key"]
             bob = client.post("/v1/users").json()["api_key"]

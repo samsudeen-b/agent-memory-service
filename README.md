@@ -1,6 +1,6 @@
 # Agent Memory Service
 
-A small, testable service for remembering explicit user facts across conversations. The LangGraph workflow uses a user-scoped REST API with deterministic recall and an offline response stub. **Milestone 2B part 1** adds PostgreSQL as an optional backend. Semantic retrieval, embeddings and candidate extraction are planned in [PLAN.md](PLAN.md).
+A small, testable service for remembering explicit user facts across conversations. The LangGraph workflow uses a user-scoped REST API and an offline response stub. **Milestone 2B part 2** adds local semantic retrieval with a lexical fallback. Memory writes still use explicit commands. See [PLAN.md](PLAN.md) for the remaining milestones.
 
 ## Why this exists
 
@@ -16,6 +16,20 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+### Install the local embedding model
+
+For semantic recall, install the optional dependencies and prime the model cache once from a terminal with network access. Use the same Windows account and model cache for installation and runtime.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-semantic.txt
+.\.venv\Scripts\python.exe -c "from sentence_transformers import SentenceTransformer; from memory_service.embeddings import MODEL_NAME, MODEL_REVISION; SentenceTransformer(MODEL_NAME, revision=MODEL_REVISION, device='cpu')"
+.\.venv\Scripts\python.exe -c "from memory_service.embeddings import MiniLMEmbedder, unit_vector; print(len(unit_vector(MiniLMEmbedder(), 'test embedding')))"
+```
+
+The last command should print `384`. Runtime loads the pinned model revision from local files and embeds facts and queries on CPU. The SQLite demo and standard tests can run with the base requirements. [MiniLM model revision](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/c9745ed1d9f207416be6d2e6f8de32d1f16199bf)
+
+If Windows Application Control blocks the PyTorch DLL at `torch._C`, the real-model smoke test and evaluation require a Python environment approved to load PyTorch. The deterministic tests and lexical mode use the base requirements.
 
 ## Run the LangGraph demo
 
@@ -60,6 +74,7 @@ Use a stable `scope/key` with letters, digits, underscores or hyphens. A duplica
 | Agent test | What it demonstrates |
 | --- | --- |
 | Same user, two threads | A saved fact follows Alice between chats, each chat has its own history, and stored facts survive an agent restart. |
+| Upgrade and app restart | The agent recalls a fact saved before the embedding schema existed. The shared test runs on SQLite and PostgreSQL, and semantic tests cover mixed legacy and embedded facts. |
 | Ordinary chat | Statements and quoted or negated commands do not create memories. |
 | Two users | Alice and Bob can reuse a thread name without seeing each other's chats or memories, and incorrect credentials are rejected. |
 | Correction | The new revision is recalled immediately, and duplicate saves and stale revisions fail. |
@@ -76,6 +91,12 @@ Remove-Item Env:MEMORY_DATABASE_URL -ErrorAction SilentlyContinue
 ```
 
 Open `http://127.0.0.1:8002/docs` for the API documentation. SQLite uses `memory.db` in the current directory by default. Set `$env:MEMORY_DB_PATH` before launch to use another SQLite file. Git ignores local `.db` files.
+
+### Activate semantic recall
+
+The server and agent use lexical recall by default, so an upgrade preserves token matching across existing facts using the base requirements. To opt in, install and cache the local model as described above, provision pgvector for PostgreSQL, and set `$env:MEMORY_RECALL_MODE = 'semantic'` before starting the server. For an app created directly in Python, pass `recall_mode="semantic"` to `create_app`. Startup adds embedding columns when needed. Remove the environment setting or select `lexical` and restart to return to the default.
+
+On a lexical server, new facts have no vector, corrections clear any previous vector, and an explicit `mode=semantic` request returns `503`. On a semantic server, callers can request `mode=lexical` to search all eligible facts by token overlap. If the model fails during inference, semantic requests that need inference and new writes or corrections return `503`. The agent uses the server's configured mode.
 
 ## Set up PostgreSQL on Windows
 
@@ -98,7 +119,42 @@ CREATE DATABASE agent_memory_test OWNER agent_memory_test_runner;
 \q
 ```
 
-From the project folder, configure PostgreSQL and run the API in the same PowerShell window:
+### Install and verify pgvector
+
+For the source build, use PostgreSQL 17.3 or later in the 17 series and open the **x64 Native Tools Command Prompt for VS** as administrator. [pgvector Windows build instructions](https://github.com/pgvector/pgvector/tree/v0.8.2#windows)
+
+```bat
+set "PGROOT=C:\Program Files\PostgreSQL\17"
+cd /d "%TEMP%"
+git clone --branch v0.8.2 https://github.com/pgvector/pgvector.git
+cd pgvector
+nmake /F Makefile.win
+nmake /F Makefile.win install
+```
+
+From PowerShell, connect directly to the dedicated test database as the PostgreSQL administrator and verify the connection before enabling the extension.
+
+```powershell
+& $psql -h 127.0.0.1 -p 5432 -U postgres -d agent_memory_test -v ON_ERROR_STOP=1
+```
+
+```sql
+SELECT current_database();
+SELECT name, default_version, installed_version
+FROM pg_available_extensions WHERE name = 'vector';
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+SELECT e.extversion, n.nspname AS extension_schema
+FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'vector';
+SELECT '[1,0]'::public.vector OPERATOR(public.<=>) '[1,0]'::public.vector AS cosine_distance;
+\q
+```
+
+Expect `agent_memory_test`, an installed version in `public`, and cosine distance `0`. An empty result from `pg_available_extensions` means the connected server cannot find the pgvector extension files. Migration `0002_memory_embeddings` runs when semantic mode is enabled and requires pgvector in `public`. For an application deployment using semantic recall, provision the extension in its intended database before starting the service. Lexical mode can start on the base schema without pgvector.
+
+### Run the API with PostgreSQL
+
+From the project folder, configure PostgreSQL and run the API in the same PowerShell window.
 
 ```powershell
 $secret = Read-Host 'PostgreSQL password for agent_memory_app' -AsSecureString
@@ -134,7 +190,7 @@ try {
 }
 ```
 
-For just the integration tests, use `-p test_postgres.py` after `-s tests`. With the test URL unset, discovery skips PostgreSQL tests and runs the SQLite API and LangGraph tests. The PostgreSQL suite checks that the connected database name ends in `_test`. Each test creates and cleans up its own schema inside that database.
+For just the integration tests, use `-p test_postgres.py` after `-s tests`. With the test URL unset, discovery skips PostgreSQL tests and runs the SQLite API and LangGraph tests. The PostgreSQL suite checks that the connected database name ends in `_test`. Each test creates and cleans up its own schema inside that database. If pgvector is unavailable in `public`, the lexical PostgreSQL tests still run, including the upgrade and agent restart regression.
 
 ### PostgreSQL schema and transactions
 
@@ -174,11 +230,32 @@ The bearer key is shown once at registration. `If-Match` supplies the version be
 | `GET /v1/memories/{scope}/{key}` | Read a live memory |
 | `PATCH /v1/memories/{scope}/{key}` | Correct it with `If-Match` version |
 | `DELETE /v1/memories/{scope}/{key}` | Delete it |
-| `GET /v1/recall?query=...&scope=...&limit=5` | Deterministic word overlap recall |
+| `GET /v1/recall?query=...&scope=...&limit=5` | Use the server's recall mode. Pass `mode=lexical` for token overlap or `mode=semantic` on a semantic server |
 
-Recall scans the authenticated user's live memory rows, filtered by scope when provided. It fetches rows in batches on PostgreSQL and iterates over them on SQLite. As it scores rows by word overlap, recall keeps only the best matches up to the requested `limit` in Python memory, alongside the rows currently being scanned.
+Recall filters by authenticated user, optional scope and expiry before scoring. Semantic mode reserves at least one slot for exact cosine ranking over eligible facts embedded with the active model and revision. Positive token-overlap matches from facts with missing or incompatible embeddings can take up to `limit - 1` slots and appear first, ranked by the number of shared query tokens. At `limit=5`, this allows up to four fallback matches. At `limit=1`, an eligible compatible vector takes the only slot. If no eligible compatible vectors exist, token matches can fill the full limit. PostgreSQL uses pgvector for cosine ranking, and SQLite streams normalized vectors and ranks by dot product. Both rankings break ties by newest update and then ID. The cosine step can fill slots with weak matches.
 
-Registration is unrestricted for the **local demo only**. Authentication hardening, registration admission limits and vector retrieval are future milestones. Do not expose this version to the public internet.
+Lexical recall streams matching candidates and keeps only the best rows up to the requested limit. Both modes cap the limit at 20.
+
+The embedding input is the fact's key and value. A semantic create or correction stores the vector, model and revision atomically with the fact. Deletion removes the row and vector together. Activation leaves existing facts in place and performs no bulk backfill. Legacy facts and facts from an older model revision remain searchable by tokens in the key or value. Paraphrase-only recall requires a compatible embedding, which a correction in semantic mode generates.
+
+Registration is unrestricted for the **local demo only**. Authentication hardening and registration admission limits are future milestones. Do not expose this version to the public internet.
+
+## Labelled retrieval evaluation
+
+The shared SQLite and PostgreSQL fixture in [tests/retrieval_eval.py](tests/retrieval_eval.py) labels relevant facts by key and revision. It uses paraphrases, a corrected drink preference, an expired station preference, scope distractors, and a higher-overlap fact owned by another user. Recall@5 averages the fraction of labelled facts returned across the four queries with relevant results. The expired-only query is checked for an empty result. Every result is checked for ownership, scope, expiry and current revision.
+
+The deterministic SQLite run scores **25% lexical** and **100% semantic**. The injected embedder assigns known directions to fixture phrases to verify filtering and ranking. To measure MiniLM on the same labels after priming the local cache, run the opt-in evaluation from PowerShell.
+
+```powershell
+$env:MEMORY_EVAL_MINILM = '1'
+try {
+    .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_api.py -k test_labelled_recall_at_five -v
+} finally {
+    Remove-Item Env:MEMORY_EVAL_MINILM
+}
+```
+
+With the dedicated test URL set, substitute `test_postgres.py` for `test_api.py` to measure the same labels through pgvector.
 
 ## Resume wording after verification
 
